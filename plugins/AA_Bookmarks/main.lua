@@ -362,35 +362,37 @@ function initUi()
   app.registerUi({menu="Add Checkpoint", callback="add_checkpoint", ["accelerator"]="B"})
 end
 
--- A ribbon-bookmark icon (notched ribbon, star, hatching), `h` tall with its
--- top-left at (x0, y0), as ONE green pen stroke: it is detected as a
--- checkpoint, and a single tap with the select tool picks up the whole icon.
--- The pen never lifts, so every move between parts retraces a line already
--- drawn: hatch lines are joined along the ribbon's edges, and the first hatch
--- line is aimed at a star point so the star is drawn as a loop from there.
+-- A folded-ribbon icon (a strip folded into a "∩∪" with a notched tail at each
+-- end), `h` tall with its top-left at (x0, y0), as ONE green pen stroke: it is
+-- detected as a checkpoint, and a single tap with the select tool picks up
+-- the whole icon. Points are the centers of the icon's lines in a 512-unit
+-- design grid; the pen never lifts, so each move between parts retraces a
+-- line already drawn (the top and bottom edges, a tail's inner edge).
+local CHECKPOINT_SPAN = 435 -- design-grid height (y 30..465)
+local CHECKPOINT_ASPECT = 420 / CHECKPOINT_SPAN -- width / height
 function checkpoint_shape(x0, y0, h)
-  local w, slope = h * 0.5, 0.6
+  local k = h / CHECKPOINT_SPAN
   local xs, ys = {}, {}
-  local function to(x, y) xs[#xs + 1], ys[#ys + 1] = x0 + x, y0 + y end
-
-  local star, cx, cy, ro = {}, w / 2, h * 0.3, w * 0.32
-  for i = 0, 9 do
-    local r = i % 2 == 0 and ro or ro * 0.45
-    local a = -math.pi / 2 + i * math.pi / 5
-    star[i] = { cx + r * math.cos(a), cy + r * math.sin(a) }
+  local function to(x, y) xs[#xs + 1], ys[#ys + 1] = x0 + (x - 45) * k, y0 + (y - 30) * k end
+  -- Quarter-circle corner from the current direction, centered at (cx, cy).
+  local function arc(cx, cy, r, fromDeg, toDeg)
+    for step = 1, 4 do
+      local a = math.rad(fromDeg + (toDeg - fromDeg) * step / 4)
+      to(cx + r * math.cos(a), cy + r * math.sin(a))
+    end
   end
-  local touch = star[6] -- lower-left star point, where the first hatch line meets it
-  local a1 = touch[2] - slope * touch[1]
-  local a2, a3 = a1 + h * 0.1, a1 + h * 0.2 -- hatch lines: y = a + slope * x, clear of the notch
 
-  to(0, 0); to(w, 0); to(w, h); to(w / 2, h * 0.75); to(0, h); to(0, 0) -- notched ribbon
-  to(0, a1); to(touch[1], touch[2])                                    -- hatch 1, up to the star
-  for k = 7, 16 do to(star[k % 10][1], star[k % 10][2]) end            -- star loop back to touch
-  to(w, a1 + slope * w)                                                -- rest of hatch 1
-  to(w, a2 + slope * w); to(0, a2)                                     -- down the edge, hatch 2
-  to(0, a3); to(w, a3 + slope * w)                                     -- down the edge, hatch 3
+  to(145, 255); to(95, 220); to(45, 255)          -- left tail: notch
+  to(45, 75); arc(90, 75, 45, 180, 270)           -- outer edge up, top-left corner
+  to(145, 30); to(145, 255); to(145, 30)          -- left tail inner edge (down and back)
+  to(205, 30); to(205, 420); arc(250, 420, 45, 180, 90) -- middle strip's left edge, bottom-left corner
+  to(420, 465); arc(420, 420, 45, 90, 0)          -- bottom edge, bottom-right corner
+  to(465, 255); to(415, 290); to(365, 255)        -- right tail: outer edge up, notch
+  to(365, 465); to(305, 465)                      -- right tail inner edge, back along the bottom
+  to(305, 75); arc(260, 75, 45, 0, -90)           -- middle strip's right edge, top-right corner
+  to(205, 30)                                     -- close the top edge
 
-  return { { x = xs, y = ys, tool = "pen", width = h * 0.05, color = CHECKPOINT_COLOR,
+  return { { x = xs, y = ys, tool = "pen", width = h * 0.065, color = CHECKPOINT_COLOR,
              fill = -1, lineStyle = "plain" } }
 end
 
@@ -430,7 +432,7 @@ function add_checkpoint()
   local x0, y0 = r.margin + h * 0.5, 2 * h
   if #target > 0 then
     local b = bounds(target)
-    x0, y0 = math.max(b.left - h, r.margin + 2), (b.top + b.bottom) / 2 - h / 2
+    x0, y0 = math.max(b.left - h * (CHECKPOINT_ASPECT + 0.25), r.margin + 2), (b.top + b.bottom) / 2 - h / 2
   end
 
   local refs = app.addStrokes({ strokes = checkpoint_shape(x0, y0, h), allowUndoRedoAction = "grouped" })
