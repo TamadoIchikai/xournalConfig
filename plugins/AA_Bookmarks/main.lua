@@ -4,13 +4,26 @@
 -- band on unruled pages). Nothing is stored and nothing is saved: entries are
 -- rebuilt from the live, in-memory strokes every time.
 --
+-- Checkpoints work the same way, anywhere outside the margin: a stroke in
+-- CHECKPOINT_COLOR marks its line. The list groups them under the bookmark
+-- that precedes them.
+--
 -- Legacy text bookmarks ("* Title", "-> Sub", "--> Subsub") are converted to
 -- strokes (a margin dash + outlined text) the first time a file is scanned.
 
 local SQUARE = 14.17       -- xournalpp default graph square (5mm)
 local MARGIN_SQUARES = 2   -- activation zone width, in squares
 local UNRULED_BAND = 40
-local ROW_W, ROW_H, ROW_PAD = 400, 56, 4 -- fits the 477px Hyprland float rule with the page label
+local CHECKPOINT_COLOR = 0x33D17A
+-- Two columns of ROW_W + page label fit the 760px Hyprland float rule.
+local ROW_W, ROW_H, HEADER_H, ROW_PAD = 300, 56, 36, 4
+local CHECKPOINT_INDENT = 24
+local DRAG_THRESHOLD = 6 -- px a press must move before it scrolls instead of clicking
+-- Flick inertia: velocities are px/ms; each 16ms frame keeps COAST_FRICTION of it.
+local MIN_FLING, COAST_FRICTION, COAST_STOP, FLING_MAX_PAUSE = 0.3, 0.95, 0.1, 80
+-- A tap only stops a coast (without opening the row) while it is still this
+-- fast; on a slower, nearly-stopped list the tap opens the row as usual.
+local TAP_STOP_SPEED = 0.6
 
 -- The GTK binding is "lgi" on Linux distros and "LuaGObject" in newer builds.
 local function require_lgi()
@@ -31,6 +44,11 @@ local function get_mouse_position(lgi)
   if ok then return x, y end
 end
 
+-- lgi hands signal handlers a generic Gdk.Event, so fields are read through
+-- getters (get_button, get_root_coords...). Their value is the last return
+-- whether or not the binding also returns a success flag first.
+local function last(...) return (select(select("#", ...), ...)) end
+
 local function set_current_layer_compat(layer)
   if not pcall(app.setCurrentLayer, layer, false) then
     pcall(app.setCurrentLayer, layer)
@@ -45,6 +63,7 @@ end
 function page_ruling(pageInfo)
   local fmt = pageInfo.pageTypeFormat or ""
   local r1 = tonumber((pageInfo.pageTypeConfig or ""):match("r1=([%d.]+)"))
+  if r1 and r1 < 1 then r1 = nil end -- r1=0 from a crafted file would divide by zero in band_for
   local square = (fmt == "graph" and r1) or SQUARE
   local ruling = { margin = MARGIN_SQUARES * square }
   if fmt == "lined" or fmt == "ruled" then
@@ -76,10 +95,55 @@ end
 
 local function center_y(s) return (s.bbox.top + s.bbox.bottom) / 2 end
 
--- strokes: list with .page/.x/.y/.width; pages: structure.pages.
--- Returns entries { page, layer, top, bottom, left, right, boxTop, boxBottom,
--- strokes } sorted by page then position; layer is the first anchor's layer.
-function find_stroke_bookmarks(strokes, pages)
+-- Union bounding box of strokes that carry .bbox.
+local function bounds(strokes)
+  local b = { left = math.huge, right = -math.huge, top = math.huge, bottom = -math.huge }
+  for _, s in ipairs(strokes) do
+    b.left, b.right = math.min(b.left, s.bbox.left), math.max(b.right, s.bbox.right)
+    b.top, b.bottom = math.min(b.top, s.bbox.top), math.max(b.bottom, s.bbox.bottom)
+  end
+  return b
+end
+
+-- Group the `anchors` of page p into line bands; each band becomes an entry
+-- holding every stroke of `list` whose center lies in it. Entries are
+-- { page, layer, top, bottom, strokes, box }; top/bottom is the band, box
+-- the strokes' union bbox, layer the first anchor's layer.
+local function band_entries(p, list, r, anchors)
+  table.sort(anchors, function(a, b) return center_y(a) < center_y(b) end)
+
+  local entries, cur = {}, nil
+  for _, a in ipairs(anchors) do
+    local c = center_y(a)
+    if not (cur and c >= cur.top and c < cur.bottom) then
+      local top, bottom = band_for(r, c)
+      if cur and top < cur.bottom then top = cur.bottom end -- no overlapping unruled bands
+      cur = { page = p, layer = a.layer, top = top, bottom = bottom, strokes = {} }
+      entries[#entries + 1] = cur
+    end
+  end
+
+  for _, e in ipairs(entries) do
+    for _, s in ipairs(list) do
+      local c = center_y(s)
+      if c >= e.top and c < e.bottom then table.insert(e.strokes, s) end
+    end
+    e.box = bounds(e.strokes)
+  end
+  return entries
+end
+
+local function by_position(a, b)
+  if a.page ~= b.page then return a.page < b.page end
+  return a.top < b.top
+end
+
+local function is_checkpoint(s) return (s.color or 0) % 0x1000000 == CHECKPOINT_COLOR end
+
+-- strokes: list with .page/.x/.y/.width/.color; pages: structure.pages.
+-- Returns bookmarks, checkpoints (both sorted by page then position). A
+-- checkpoint on a bookmark's line is left out: the bookmark already shows it.
+function find_entries(strokes, pages)
   local byPage = {}
   for _, s in ipairs(strokes) do
     if s.page and s.tool ~= "eraser" and s.x and #s.x > 0 then
@@ -89,47 +153,47 @@ function find_stroke_bookmarks(strokes, pages)
     end
   end
 
-  local entries = {}
+  local bookmarks, checkpoints = {}, {}
   for p, list in pairs(byPage) do
     local r = page_ruling(pages[p] or {})
-    local anchors = {}
+    local marks, checks = {}, {}
     for _, s in ipairs(list) do
-      if s.bbox.right < r.margin then anchors[#anchors + 1] = s end
-    end
-    table.sort(anchors, function(a, b) return center_y(a) < center_y(b) end)
-
-    local pageEntries, cur = {}, nil
-    for _, a in ipairs(anchors) do
-      local c = center_y(a)
-      if not (cur and c >= cur.top and c < cur.bottom) then
-        local top, bottom = band_for(r, c)
-        if cur and top < cur.bottom then top = cur.bottom end -- no overlapping unruled bands
-        cur = { page = p, layer = a.layer, top = top, bottom = bottom, strokes = {} }
-        pageEntries[#pageEntries + 1] = cur
+      if s.bbox.right < r.margin then
+        marks[#marks + 1] = s
+      elseif is_checkpoint(s) then
+        checks[#checks + 1] = s
       end
     end
 
-    for _, e in ipairs(pageEntries) do
-      e.left, e.right, e.boxTop, e.boxBottom = math.huge, -math.huge, math.huge, -math.huge
-      for _, s in ipairs(list) do
-        local c = center_y(s)
-        if c >= e.top and c < e.bottom then
-          table.insert(e.strokes, s)
-          e.left = math.min(e.left, s.bbox.left)
-          e.right = math.max(e.right, s.bbox.right)
-          e.boxTop = math.min(e.boxTop, s.bbox.top)
-          e.boxBottom = math.max(e.boxBottom, s.bbox.bottom)
-        end
+    local pageMarks = band_entries(p, list, r, marks)
+    for _, b in ipairs(pageMarks) do bookmarks[#bookmarks + 1] = b end
+    for _, c in ipairs(band_entries(p, list, r, checks)) do
+      local mid, onBookmarkLine = (c.top + c.bottom) / 2, false
+      for _, b in ipairs(pageMarks) do
+        if mid >= b.top and mid < b.bottom then onBookmarkLine = true break end
       end
-      entries[#entries + 1] = e
+      if not onBookmarkLine then checkpoints[#checkpoints + 1] = c end
     end
   end
 
-  table.sort(entries, function(a, b)
-    if a.page ~= b.page then return a.page < b.page end
-    return a.top < b.top
-  end)
-  return entries
+  table.sort(bookmarks, by_position)
+  table.sort(checkpoints, by_position)
+  return bookmarks, checkpoints
+end
+
+-- Split sorted checkpoints into runs under the bookmark preceding them:
+-- { { bookmark = b or nil (before the first bookmark), items = {...} }, ... }
+function group_checkpoints(bookmarks, checkpoints)
+  local groups, bi, cur = {}, 0, nil
+  for _, c in ipairs(checkpoints) do
+    while bookmarks[bi + 1] and not by_position(c, bookmarks[bi + 1]) do bi = bi + 1 end
+    if not cur or cur.bookmark ~= bookmarks[bi] then
+      cur = { bookmark = bookmarks[bi], items = {} }
+      groups[#groups + 1] = cur
+    end
+    table.insert(cur.items, c)
+  end
+  return groups
 end
 
 -- ===== Text bookmark conversion =====
@@ -192,7 +256,10 @@ local function convert_layer_text_bookmarks(lgi, pageInfo)
     local prefix, content = parse_bookmark(t.text or "")
     if prefix then
       local font = t.font or {}
-      local size = font.size or 12
+      -- Bound work on hostile files: font size and title length come from the document.
+      local size = math.min(math.max(tonumber(font.size) or 12, 4), 144)
+      local cut = utf8.offset(content, 201)
+      if cut then content = content:sub(1, cut - 1) end
       local color = t.color or 0
       local depth = prefix == "*" and 0 or #prefix - 1
       local cy = (t.y or 0) + size * 0.6
@@ -277,11 +344,13 @@ function read_strokes(structure, pages)
   return strokes
 end
 
-local function load_bookmarks(pages)
+-- Returns bookmarks, checkpoints, structure.
+local function load_entries(pages)
   local structure = app.getDocumentStructure()
-  if not structure or not structure.pages or #structure.pages == 0 then return {}, structure end
+  if not structure or not structure.pages or #structure.pages == 0 then return {}, {}, structure end
   convert_text_bookmarks_once(structure)
-  return find_stroke_bookmarks(read_strokes(structure, pages or all_pages(structure)), structure.pages), structure
+  local bookmarks, checkpoints = find_entries(read_strokes(structure, pages or all_pages(structure)), structure.pages)
+  return bookmarks, checkpoints, structure
 end
 
 -- ===== UI =====
@@ -290,6 +359,84 @@ function initUi()
   app.registerUi({menu="Previous Bookmark", toolbarId="CUSTOM_PREVIOUS_BOOKMARK", callback="search_bookmark", mode=-1, iconName="go-previous"})
   app.registerUi({menu="Next Bookmark", toolbarId="CUSTOM_NEXT_BOOKMARK", callback="search_bookmark", mode=1, iconName="go-next"})
   app.registerUi({menu="View Bookmarks", toolbarId="CUSTOM_VIEW_DRAWN_BOOKMARKS", callback="view_drawn_bookmarks", iconName="user-bookmarks-symbolic", ["accelerator"]="<Shift>B"})
+  app.registerUi({menu="Add Checkpoint", callback="add_checkpoint", ["accelerator"]="B"})
+end
+
+-- A ribbon-bookmark icon (notched ribbon, star, hatching), `h` tall with its
+-- top-left at (x0, y0), as ONE green pen stroke: it is detected as a
+-- checkpoint, and a single tap with the select tool picks up the whole icon.
+-- The pen never lifts, so every move between parts retraces a line already
+-- drawn: hatch lines are joined along the ribbon's edges, and the first hatch
+-- line is aimed at a star point so the star is drawn as a loop from there.
+function checkpoint_shape(x0, y0, h)
+  local w, slope = h * 0.5, 0.6
+  local xs, ys = {}, {}
+  local function to(x, y) xs[#xs + 1], ys[#ys + 1] = x0 + x, y0 + y end
+
+  local star, cx, cy, ro = {}, w / 2, h * 0.3, w * 0.32
+  for i = 0, 9 do
+    local r = i % 2 == 0 and ro or ro * 0.45
+    local a = -math.pi / 2 + i * math.pi / 5
+    star[i] = { cx + r * math.cos(a), cy + r * math.sin(a) }
+  end
+  local touch = star[6] -- lower-left star point, where the first hatch line meets it
+  local a1 = touch[2] - slope * touch[1]
+  local a2, a3 = a1 + h * 0.1, a1 + h * 0.2 -- hatch lines: y = a + slope * x, clear of the notch
+
+  to(0, 0); to(w, 0); to(w, h); to(w / 2, h * 0.75); to(0, h); to(0, 0) -- notched ribbon
+  to(0, a1); to(touch[1], touch[2])                                    -- hatch 1, up to the star
+  for k = 7, 16 do to(star[k % 10][1], star[k % 10][2]) end            -- star loop back to touch
+  to(w, a1 + slope * w)                                                -- rest of hatch 1
+  to(w, a2 + slope * w); to(0, a2)                                     -- down the edge, hatch 2
+  to(0, a3); to(w, a3 + slope * w)                                     -- down the edge, hatch 3
+
+  return { { x = xs, y = ys, tool = "pen", width = h * 0.05, color = CHECKPOINT_COLOR,
+             fill = -1, lineStyle = "plain" } }
+end
+
+-- Spawn a checkpoint one grid square tall and select it, so it can be dragged
+-- into place. The API cannot tell where the view or pointer is, so it goes at
+-- the start of the selection's line, else of the line holding the most recent
+-- stroke on this layer (layer strokes come in drawing order), else near the
+-- top of the page. It is always kept right of the bookmark margin.
+function add_checkpoint()
+  local structure = app.getDocumentStructure()
+  local r = page_ruling(structure.pages[structure.currentPage] or {})
+  local h = SQUARE
+
+  -- Non-empty strokes of the selection or current layer, with bboxes.
+  local function drawn(kind)
+    local ok, list = pcall(app.getStrokes, kind)
+    local out = {}
+    for _, s in ipairs(ok and type(list) == "table" and list or {}) do
+      if s.x and #s.x > 0 then
+        s.bbox = stroke_bbox(s)
+        out[#out + 1] = s
+      end
+    end
+    return out
+  end
+
+  local target = drawn("selection")
+  if #target == 0 then
+    local writing = {}
+    for _, s in ipairs(drawn("layer")) do
+      if not is_checkpoint(s) and s.bbox.right >= r.margin then writing[#writing + 1] = s end
+    end
+    local last = writing[#writing]
+    target = last and band_entries(structure.currentPage, writing, r, { last })[1].strokes or {}
+  end
+
+  local x0, y0 = r.margin + h * 0.5, 2 * h
+  if #target > 0 then
+    local b = bounds(target)
+    x0, y0 = math.max(b.left - h, r.margin + 2), (b.top + b.bottom) / 2 - h / 2
+  end
+
+  local refs = app.addStrokes({ strokes = checkpoint_shape(x0, y0, h), allowUndoRedoAction = "grouped" })
+  app.clearSelection()
+  if refs and #refs > 0 then app.addToSelection(refs) end
+  app.refreshPage()
 end
 
 -- Jump to the nearest page in `mode` direction (+1/-1) that has a bookmark.
@@ -300,7 +447,7 @@ function search_bookmark(mode)
   local page = structure.currentPage
   for _ = 1, n do
     page = (page - 1 + mode) % n + 1
-    if #load_bookmarks({ page }) > 0 then
+    if #(load_entries({ page })) > 0 then
       app.setCurrentPage(page)
       app.scrollToPage(page)
       return
@@ -315,12 +462,13 @@ end
 local function draw_entry(cr, e, w, h, shade)
   cr:set_source_rgb(shade, shade, shade)
   cr:paint()
-  local bw = math.max(e.right - e.left, 1)
-  local bh = math.max(e.boxBottom - e.boxTop, 1)
+  local box = e.box
+  local bw = math.max(box.right - box.left, 1)
+  local bh = math.max(box.bottom - box.top, 1)
   local scale = math.min((w - 2 * ROW_PAD) / bw, (h - 2 * ROW_PAD) / bh, 1.5)
   cr:translate(ROW_PAD, (h - bh * scale) / 2)
   cr:scale(scale, scale)
-  cr:translate(-e.left, -e.boxTop)
+  cr:translate(-box.left, -box.top)
   pcall(function() cr:set_line_cap("ROUND"); cr:set_line_join("ROUND") end)
 
   for _, s in ipairs(e.strokes) do
@@ -335,22 +483,65 @@ local function draw_entry(cr, e, w, h, shade)
   end
 end
 
--- Jump by selecting the bookmark's strokes on its anchor layer: xournalpp
--- scrolls to a selection and highlights it.
-function select_entry(e)
-  app.setCurrentPage(e.page)
-  app.scrollToPage(e.page)
-  set_current_layer_compat(e.layer or 1)
-  -- Only select refs that still exist (the list may be stale): a dangling ref would crash xournalpp.
-  local live = {}
+-- Refs of the current layer's strokes whose center lies in the entry's band,
+-- read live so edits made while the list was open cannot leave stale refs
+-- (a dangling ref would crash xournalpp).
+local function live_entry_refs(e)
   local ok, list = pcall(app.getStrokes, "layer")
-  for _, s in ipairs(ok and list or {}) do live[s.ref] = true end
   local refs = {}
-  for _, s in ipairs(e.strokes) do
-    if s.layer == e.layer and live[s.ref] then refs[#refs + 1] = s.ref end
+  for _, s in ipairs(ok and type(list) == "table" and list or {}) do
+    if s.x and #s.x > 0 and s.tool ~= "eraser" then
+      local box = stroke_bbox(s)
+      local c = (box.top + box.bottom) / 2
+      if c >= e.top and c < e.bottom then refs[#refs + 1] = s.ref end
+    end
   end
-  app.clearSelection()
-  if #refs > 0 then app.addToSelection(refs) end
+  return refs
+end
+
+-- Scroll the entry into view, then select (highlight) its strokes.
+-- Selecting does not scroll, so: scroll to the page top, then down by the
+-- entry's offset. scrollToPos(x, y, false) is absolute from the document's
+-- top-left (page 1), so the offset is a relative scroll in screen pixels.
+-- shortcut: assumes getZoom() is pixels per pt; if jumps land a bit low/high, scale by the display DPI.
+local function scroll_to_entry(e)
+  pcall(app.scrollToPage, e.page)
+  local ok, zoom = pcall(app.getZoom)
+  if ok and type(zoom) == "number" then
+    pcall(app.scrollToPos, 0, math.max(e.box.top - SQUARE, 0) * zoom, true)
+  end
+end
+
+-- addToSelection only takes strokes of the *current* page and layer, and
+-- scrolling can make another page current, so set page/layer right before
+-- selecting, then verify; retry briefly, and report instead of failing silently.
+local SELECT_TRIES, SELECT_RETRY_MS = 10, 30
+function select_entry(lgi, e)
+  scroll_to_entry(e)
+  local tries = 0
+  local function attempt()
+    tries = tries + 1
+    local ok, result = pcall(function()
+      app.setCurrentPage(e.page)
+      set_current_layer_compat(e.layer or 1)
+      local refs = live_entry_refs(e)
+      if #refs == 0 then return "gone" end
+      app.clearSelection()
+      app.addToSelection(refs)
+      local okSel, sel = pcall(app.getStrokes, "selection")
+      return okSel and type(sel) == "table" and #sel > 0 and "done" or "retry"
+    end)
+    if ok and result == "done" then return false end
+    if ok and result == "gone" then
+      app.openDialog("This item is no longer on page " .. e.page .. ".\nIt may have been erased or moved.", {"OK"}, "")
+      return false
+    end
+    if tries < SELECT_TRIES then return true end
+    app.openDialog("Could not select the item on page " .. e.page .. "."
+      .. (ok and "" or "\n\n" .. tostring(result)), {"OK"}, "", true)
+    return false
+  end
+  if attempt() then lgi.GLib.timeout_add(lgi.GLib.PRIORITY_DEFAULT, SELECT_RETRY_MS, attempt) end
 end
 
 function view_drawn_bookmarks()
@@ -364,53 +555,150 @@ function view_drawn_bookmarks()
   end
 end
 
-function view_drawn_bookmarks_impl(lgi)
-  local Gtk = lgi.require("Gtk", "3.0")
-  local entries, structure = load_bookmarks()
-  if #entries == 0 then
-    return app.openDialog("No bookmarks.\n\nDraw a mark inside the left page margin next to a heading.", {"OK"}, "")
+local function thumbnail(Gtk, e, height, shade)
+  local area = Gtk.DrawingArea {}
+  area:set_size_request(ROW_W, height)
+  function area:on_draw(cr)
+    draw_entry(cr, e, self:get_allocated_width(), self:get_allocated_height(), shade)
+    return true
   end
+  return area
+end
 
+-- A list whose rows remember the entry selected when they are clicked.
+local function entry_list(Gtk)
   local list = Gtk.ListBox { selection_mode = "NONE" }
-  local current = structure.currentPage or 1
-  local scrollTo = nil
+  return { widget = list, entries = {}, n = 0, add = function(self, row, e)
+    self.widget:insert(row, -1)
+    self.n = self.n + 1
+    self.entries[self.n] = e
+  end }
+end
+
+-- One row per entry: page number on a page's first row, grey divider under its
+-- last row. prevPage is the page already labelled just above (a parent bookmark).
+local function add_entry_rows(Gtk, list, entries, indent, prevPage)
   for i, e in ipairs(entries) do
-    local area = Gtk.DrawingArea {}
-    area:set_size_request(ROW_W, ROW_H)
-    local shade = i % 2 == 0 and 0.93 or 1.0
-    function area:on_draw(cr)
-      draw_entry(cr, e, self:get_allocated_width(), self:get_allocated_height(), shade)
-      return true
-    end
-    -- Page number only on a page's first row; grey divider under its last row.
-    local firstOfPage = i == 1 or entries[i - 1].page ~= e.page
+    local above = prevPage
+    if i > 1 then above = entries[i - 1].page end
+    local firstOfPage = e.page ~= above
     local lastOfPage = i == #entries or entries[i + 1].page ~= e.page
     local label = Gtk.Label { label = firstOfPage and tostring(e.page) or "", width_chars = 4 }
-    local row = Gtk.Box { orientation = "HORIZONTAL", spacing = 6, label, area }
+    local row = Gtk.Box { orientation = "HORIZONTAL", spacing = 6, margin_start = indent,
+                          label, thumbnail(Gtk, e, ROW_H, i % 2 == 0 and 0.93 or 1.0) }
     if lastOfPage then
       row = Gtk.Box { orientation = "VERTICAL", row, Gtk.Separator { orientation = "HORIZONTAL" } }
     end
-    list:insert(row, -1)
-    if not scrollTo and e.page >= current then scrollTo = i end
+    list:add(row, e)
+  end
+end
+
+function view_drawn_bookmarks_impl(lgi)
+  local Gtk = lgi.require("Gtk", "3.0")
+  local bookmarks, checkpoints, structure = load_entries()
+  if #bookmarks == 0 and #checkpoints == 0 then
+    return app.openDialog("No bookmarks or checkpoints.\n\nDraw a mark inside the left page margin next to a heading, "
+      .. "or draw in the checkpoint color (#33D17A) anywhere else.", {"OK"}, "")
   end
 
-  local scrolled = Gtk.ScrolledWindow { hscrollbar_policy = "NEVER", list }
-  local window = Gtk.Window {
+  local bookmarkList = entry_list(Gtk)
+  add_entry_rows(Gtk, bookmarkList, bookmarks, 0)
+
+  -- Checkpoints indented under their bookmark; the page number sits on the
+  -- bookmark and repeats on a checkpoint only when the page changes.
+  local checkpointList = entry_list(Gtk)
+  for _, g in ipairs(group_checkpoints(bookmarks, checkpoints)) do
+    local b = g.bookmark
+    local header = b and Gtk.Box { orientation = "HORIZONTAL", spacing = 6,
+                                   Gtk.Label { label = tostring(b.page), width_chars = 4 },
+                                   thumbnail(Gtk, b, HEADER_H, 0.85) }
+                   or Gtk.Label { label = "Before the first bookmark:", xalign = 0, margin = 6 }
+    checkpointList:add(header, b)
+    add_entry_rows(Gtk, checkpointList, g.items, CHECKPOINT_INDENT, b and b.page)
+  end
+  checkpointList.widget:set_placeholder(Gtk.Label { label = "No checkpoints.\nDraw in #33D17A outside the margin.", margin = 12 })
+
+  local window
+  -- Timers queued below may fire after the window is gone; touching destroyed
+  -- widgets could crash xournalpp.
+  local closed = false
+  local function column(title, list)
+    local scrolled = Gtk.ScrolledWindow { hscrollbar_policy = "NEVER", vexpand = true, list.widget }
+
+    -- Press and drag (pen or mouse) to scroll: dragging up scrolls down. A
+    -- press that moved past DRAG_THRESHOLD is a scroll, not a click. Lifting
+    -- while still moving flicks: the list coasts and slows down.
+    local function root_y(event) return last(event:get_root_coords()) end
+    local function left_button(event) return last(event:get_button()) == 1 end
+    local function time(event) return last(event:get_time()) end
+    local startY, startValue, dragged
+    local lastY, lastT, velocity, coast = 0, 0, 0, nil
+
+    local function stop_coast()
+      if coast then lgi.GLib.source_remove(coast) coast = nil end
+    end
+    local function start_coast()
+      coast = lgi.GLib.timeout_add(lgi.GLib.PRIORITY_DEFAULT, 16, function()
+        if closed then coast = nil return false end
+        local adj = scrolled:get_vadjustment()
+        local before = adj:get_value()
+        adj:set_value(before + velocity * 16)
+        velocity = velocity * COAST_FRICTION
+        if math.abs(velocity) < COAST_STOP or adj:get_value() == before then coast = nil return false end
+        return true
+      end)
+    end
+
+    list.widget:add_events(lgi.Gdk.EventMask.BUTTON_MOTION_MASK)
+    function list.widget.on_button_press_event(_, event)
+      local stopsFastCoast = coast ~= nil and math.abs(velocity) > TAP_STOP_SPEED
+      stop_coast()
+      if left_button(event) then
+        startY, startValue, dragged = root_y(event), scrolled:get_vadjustment():get_value(), stopsFastCoast
+        lastY, lastT, velocity = startY, time(event), 0
+      end
+      return false
+    end
+    function list.widget.on_motion_notify_event(_, event)
+      if not startY then return false end
+      local y, t = root_y(event), time(event)
+      if math.abs(startY - y) > DRAG_THRESHOLD then dragged = true end
+      if dragged then scrolled:get_vadjustment():set_value(startValue + startY - y) end
+      if t > lastT then velocity = 0.8 * (lastY - y) / (t - lastT) + 0.2 * velocity end
+      lastY, lastT = y, t
+      return dragged
+    end
+    function list.widget.on_button_release_event(_, event)
+      if not left_button(event) then return false end
+      startY = nil
+      if dragged and time(event) - lastT < FLING_MAX_PAUSE and math.abs(velocity) > MIN_FLING then start_coast() end
+      return false
+    end
+
+    function list.widget.on_row_activated(_, row)
+      if dragged then dragged = false return end
+      local e = list.entries[row:get_index() + 1]
+      if not e then return end
+      window:destroy()
+      select_entry(lgi, e)
+    end
+    return Gtk.Box { orientation = "VERTICAL", spacing = 4,
+                     Gtk.Label { label = title, xalign = 0, margin_start = 6 }, scrolled }, scrolled
+  end
+  local bookmarkColumn, bookmarkScroll = column("Bookmarks", bookmarkList)
+  local checkpointColumn, checkpointScroll = column("Checkpoints", checkpointList)
+
+  window = Gtk.Window {
     title = "Xournalpp - Drawn Bookmarks",
-    default_width = ROW_W + 70, default_height = 480,
+    default_width = 2 * (ROW_W + 80), default_height = 480,
     type_hint = "DIALOG",
-    scrolled,
+    Gtk.Box { orientation = "HORIZONTAL", spacing = 8, homogeneous = true, bookmarkColumn, checkpointColumn },
   }
 
-  function list:on_row_activated(row)
-    local e = entries[row:get_index() + 1]
-    if not e then return end
-    window:destroy()
-    select_entry(e)
-  end
+  function window:on_destroy() closed = true end
 
   function window:on_key_press_event(event)
-    if event.keyval == lgi.Gdk.KEY_Escape then window:destroy() return true end
+    if last(event:get_keyval()) == lgi.Gdk.KEY_Escape then window:destroy() return true end
     return false
   end
 
@@ -419,12 +707,23 @@ function view_drawn_bookmarks_impl(lgi)
   if mx and my then
     window:move(math.floor(mx - window:get_allocated_width() / 2), math.floor(my - window:get_allocated_height() / 2))
   end
-  -- Start the list near the current page.
-  local row = scrollTo and list:get_row_at_index(scrollTo - 1)
-  if row then
-    lgi.GLib.idle_add(lgi.GLib.PRIORITY_DEFAULT_IDLE, function()
-      scrolled:get_vadjustment():set_value(row:get_allocation().y)
-      return false
-    end)
+
+  -- Start both lists near the current page.
+  local current = structure.currentPage or 1
+  local function scroll_to_current(list, scrolled)
+    for i = 1, list.n do
+      local e = list.entries[i]
+      if e and e.page >= current then
+        local row = list.widget:get_row_at_index(i - 1)
+        lgi.GLib.idle_add(lgi.GLib.PRIORITY_DEFAULT_IDLE, function()
+          if closed then return false end
+          scrolled:get_vadjustment():set_value(row:get_allocation().y)
+          return false
+        end)
+        return
+      end
+    end
   end
+  scroll_to_current(bookmarkList, bookmarkScroll)
+  scroll_to_current(checkpointList, checkpointScroll)
 end
