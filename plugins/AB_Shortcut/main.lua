@@ -98,7 +98,7 @@ local AUTO_DEAD = 12     -- px around the anchor where nothing moves
 local AUTO_GAIN = 0.001  -- speed (px/ms) = AUTO_GAIN * (distance - AUTO_DEAD)^1.5
 local AUTO_MAX = 8       -- px/ms cap
 local AUTO_RING = 10     -- radius of the anchor ring, px
-local AUTO_REDRAW = 60   -- half-size of the area redrawn around the anchor, px
+local AUTO_PAD = 12      -- margin around the indicator when repainting it, px
 
 local cursorX, cursorY -- latest pointer position (mouse or hovering pen), window coordinates
 local auto = nil       -- while active: { x, y, timer, pendingStop }
@@ -121,6 +121,22 @@ local function canvas_scroller(window)
     return best
 end
 
+-- Position of the event being handled, in main-window coordinates, taken from
+-- its root (window-level) coordinates. GTK's widget-relative coordinates are
+-- converted through the canvas's inner panel, which moves while the page
+-- scrolls: at high speed that put the line off the cursor by however far the
+-- page had moved. Root coordinates don't depend on the scroll.
+local function event_position(window)
+    local ok, x, y = pcall(function()
+        local ev = lgi.Gtk.get_current_event()
+        if not ev then return nil end
+        local r = table.pack(ev:get_root_coords())
+        local o = table.pack(window:get_window():get_origin())
+        return r[r.n - 1] - o[o.n - 1], r[r.n] - o[o.n]
+    end)
+    if ok and x then return x, y end
+end
+
 -- Cursor position: tracked from motion events; if none arrived yet, ask GDK.
 local function cursor_position(window)
     if cursorX then return cursorX, cursorY end
@@ -132,19 +148,27 @@ local function cursor_position(window)
     if ok and x then return x, y end
 end
 
+-- Repaint the box around the anchor and the cursor, plus where the cursor was
+-- last drawn, so the line follows the cursor without leaving trails.
+local drawnX, drawnY -- cursor position at the last repaint
 local function redraw_anchor(window)
-    if auto then
-        window:queue_draw_area(math.floor(auto.x - AUTO_REDRAW), math.floor(auto.y - AUTO_REDRAW),
-            2 * AUTO_REDRAW, 2 * AUTO_REDRAW)
-    end
+    if not auto then return end
+    local cx, cy = cursorX or auto.x, cursorY or auto.y
+    local px, py = drawnX or cx, drawnY or cy
+    local left = math.min(auto.x - AUTO_RING, cx, px) - AUTO_PAD
+    local top = math.min(auto.y - AUTO_RING, cy, py) - AUTO_PAD
+    local right = math.max(auto.x + AUTO_RING, cx, px) + AUTO_PAD
+    local bottom = math.max(auto.y + AUTO_RING, cy, py) + AUTO_PAD
+    window:queue_draw_area(math.floor(left), math.floor(top), math.ceil(right - left), math.ceil(bottom - top))
+    drawnX, drawnY = cx, cy
 end
 
 local function stop_autoscroll(window)
     if not auto then return end
     if auto.timer then lgi.GLib.source_remove(auto.timer) end
     if auto.pendingStop then lgi.GLib.source_remove(auto.pendingStop) end
-    redraw_anchor(window) -- erase the ring
-    auto = nil
+    redraw_anchor(window) -- erase the ring and line
+    auto, drawnX, drawnY = nil, nil, nil
 end
 
 local function start_autoscroll(window)
@@ -188,16 +212,19 @@ local function draw_anchor(_, cr)
         cr:new_path()
         cr:arc(auto.x, auto.y, AUTO_RING, 0, 2 * math.pi)
         cr:stroke()
-        if dist > AUTO_DEAD then
-            local len = math.min(dist, AUTO_REDRAW - 8)
+        if dist > AUTO_RING then -- line from the ring's edge all the way to the cursor
             cr:move_to(auto.x + dx / dist * AUTO_RING, auto.y + dy / dist * AUTO_RING)
-            cr:line_to(auto.x + dx / dist * len, auto.y + dy / dist * len)
+            cr:line_to(cx, cy)
             cr:stroke()
         end
     end
     cr:set_source_rgba(0, 0, 0, 0.85)
-    cr:arc(auto.x, auto.y, 2.5, 0, 2 * math.pi)
+    cr:arc(auto.x, auto.y, 2.5, 0, 2 * math.pi) -- anchor center
     cr:fill()
+    if dist > AUTO_RING then
+        cr:arc(cx, cy, 3, 0, 2 * math.pi) -- cursor end
+        cr:fill()
+    end
     cr:restore()
     return false
 end
@@ -302,7 +329,10 @@ local function hook_main_window()
                 pcall(function()
                     local motion = lgi.Gtk.EventControllerMotion.new(w)
                     motion:set_propagation_phase("CAPTURE")
-                    function motion.on_motion(_, x, y) cursorX, cursorY = x, y end
+                    function motion.on_motion(_, x, y)
+                        local ex, ey = event_position(w)
+                        cursorX, cursorY = ex or x, ey or y
+                    end
                     keepAlive[#keepAlive + 1] = motion
                 end)
                 pcall(function() w.on_draw:connect(draw_anchor, nil, true) end)
@@ -317,11 +347,15 @@ local function hook_main_window()
                     function middle.on_drag_begin(g, x, y)
                         g:set_state("CLAIMED")
                         stop_autoscroll(w)
+                        local ex, ey = event_position(w)
+                        x, y = ex or x, ey or y
                         startX, startY, cursorX, cursorY = x, y, x, y
                         start_autoscroll(w)
                     end
                     function middle.on_drag_update(_, dx, dy)
-                        if startX then cursorX, cursorY = startX + dx, startY + dy end
+                        if not startX then return end
+                        local ex, ey = event_position(w)
+                        cursorX, cursorY = ex or startX + dx, ey or startY + dy
                     end
                     function middle.on_drag_end() startX = nil stop_autoscroll(w) end
                     function middle.on_cancel() startX = nil stop_autoscroll(w) end
