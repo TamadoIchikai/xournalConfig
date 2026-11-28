@@ -355,11 +355,27 @@ end
 
 -- ===== UI =====
 
+-- The checkpoint toolbar icon ships in <plugin>/icons. Adding that folder to
+-- GTK's icon search path lets registerUi find it by name; initUi runs before
+-- xournalpp builds the toolbar. Falls back to a stock icon without lgi.
+local CHECKPOINT_ICON = "xopp-checkpoint-symbolic" -- recolored to the theme like other toolbar icons
+local function checkpoint_icon()
+  local lgi = require_lgi()
+  local dir = debug.getinfo(1, "S").source:match("^@(.*[/\\])")
+  if not lgi or not dir then return "bookmark-new-symbolic" end
+  local ok, found = pcall(function()
+    local theme = lgi.require("Gtk", "3.0").IconTheme.get_default()
+    theme:append_search_path(dir .. "icons")
+    return theme:lookup_icon(CHECKPOINT_ICON, 24, {}) ~= nil -- has_icon() ignores loose files on the search path
+  end)
+  return ok and found and CHECKPOINT_ICON or "bookmark-new-symbolic"
+end
+
 function initUi()
   app.registerUi({menu="Previous Bookmark", toolbarId="CUSTOM_PREVIOUS_BOOKMARK", callback="search_bookmark", mode=-1, iconName="go-previous"})
   app.registerUi({menu="Next Bookmark", toolbarId="CUSTOM_NEXT_BOOKMARK", callback="search_bookmark", mode=1, iconName="go-next"})
   app.registerUi({menu="View Bookmarks", toolbarId="CUSTOM_VIEW_DRAWN_BOOKMARKS", callback="view_drawn_bookmarks", iconName="user-bookmarks-symbolic", ["accelerator"]="<Shift>B"})
-  app.registerUi({menu="Add Checkpoint", callback="add_checkpoint", ["accelerator"]="B"})
+  app.registerUi({menu="Add Checkpoint", toolbarId="CUSTOM_NEW_CHECKPOINT", callback="add_checkpoint", iconName=checkpoint_icon(), ["accelerator"]="B"})
 end
 
 -- A folded-ribbon icon (a strip folded into a "∩∪" with a notched tail at each

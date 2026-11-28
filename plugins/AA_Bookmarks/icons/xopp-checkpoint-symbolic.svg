@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 512 512">
+  <!-- Toolbar icon for "Add Checkpoint": the folded-ribbon path of checkpoint_shape()
+       in main.lua (512-unit design grid). Symbolic icon: GTK repaints it in the
+       theme's foreground color, so it is built from filled shapes only (a bar per
+       segment, a circle per joint) because GTK forces fill on symbolic icons.
+       Nothing may precede <svg>: GTK's symbolic loader then fails to load it. -->
+  <g fill="#bebebe">
+    <path d="M154.7 241.1 L104.7 206.1 L85.3 233.9 L135.3 268.9 Z"/>
+    <path d="M85.3 206.1 L35.3 241.1 L54.7 268.9 L104.7 233.9 Z"/>
+    <path d="M62.0 255.0 L62.0 75.0 L28.0 75.0 L28.0 255.0 Z"/>
+    <path d="M61.7 78.3 L65.1 61.1 L31.8 54.5 L28.3 71.7 Z"/>
+    <path d="M62.6 67.2 L72.3 52.6 L44.0 33.7 L34.3 48.3 Z"/>
+    <path d="M67.6 57.3 L82.2 47.6 L63.3 19.3 L48.7 29.0 Z"/>
+    <path d="M76.1 50.1 L93.3 46.7 L86.7 13.3 L69.5 16.8 Z"/>
+    <path d="M90.0 47.0 L145.0 47.0 L145.0 13.0 L90.0 13.0 Z"/>
+    <path d="M128.0 30.0 L128.0 255.0 L162.0 255.0 L162.0 30.0 Z"/>
+    <path d="M162.0 255.0 L162.0 30.0 L128.0 30.0 L128.0 255.0 Z"/>
+    <path d="M145.0 47.0 L205.0 47.0 L205.0 13.0 L145.0 13.0 Z"/>
+    <path d="M188.0 30.0 L188.0 420.0 L222.0 420.0 L222.0 30.0 Z"/>
+    <path d="M188.3 423.3 L191.8 440.5 L225.1 433.9 L221.7 416.7 Z"/>
+    <path d="M194.3 446.7 L204.0 461.3 L232.3 442.4 L222.6 427.8 Z"/>
+    <path d="M208.7 466.0 L223.3 475.7 L242.2 447.4 L227.6 437.7 Z"/>
+    <path d="M229.5 478.2 L246.7 481.7 L253.3 448.3 L236.1 444.9 Z"/>
+    <path d="M250.0 482.0 L420.0 482.0 L420.0 448.0 L250.0 448.0 Z"/>
+    <path d="M423.3 481.7 L440.5 478.2 L433.9 444.9 L416.7 448.3 Z"/>
+    <path d="M446.7 475.7 L461.3 466.0 L442.4 437.7 L427.8 447.4 Z"/>
+    <path d="M466.0 461.3 L475.7 446.7 L447.4 427.8 L437.7 442.4 Z"/>
+    <path d="M478.2 440.5 L481.7 423.3 L448.3 416.7 L444.9 433.9 Z"/>
+    <path d="M482.0 420.0 L482.0 255.0 L448.0 255.0 L448.0 420.0 Z"/>
+    <path d="M455.3 241.1 L405.3 276.1 L424.7 303.9 L474.7 268.9 Z"/>
+    <path d="M424.7 276.1 L374.7 241.1 L355.3 268.9 L405.3 303.9 Z"/>
+    <path d="M348.0 255.0 L348.0 465.0 L382.0 465.0 L382.0 255.0 Z"/>
+    <path d="M365.0 448.0 L305.0 448.0 L305.0 482.0 L365.0 482.0 Z"/>
+    <path d="M322.0 465.0 L322.0 75.0 L288.0 75.0 L288.0 465.0 Z"/>
+    <path d="M321.7 71.7 L318.2 54.5 L284.9 61.1 L288.3 78.3 Z"/>
+    <path d="M315.7 48.3 L306.0 33.7 L277.7 52.6 L287.4 67.2 Z"/>
+    <path d="M301.3 29.0 L286.7 19.3 L267.8 47.6 L282.4 57.3 Z"/>
+    <path d="M280.5 16.8 L263.3 13.3 L256.7 46.7 L273.9 50.1 Z"/>
+    <path d="M260.0 13.0 L205.0 13.0 L205.0 47.0 L260.0 47.0 Z"/>
+    <circle cx="145.0" cy="255.0" r="17"/>
+    <circle cx="95.0" cy="220.0" r="17"/>
+    <circle cx="45.0" cy="255.0" r="17"/>
+    <circle cx="45.0" cy="75.0" r="17"/>
+    <circle cx="48.4" cy="57.8" r="17"/>
+    <circle cx="58.2" cy="43.2" r="17"/>
+    <circle cx="72.8" cy="33.4" r="17"/>
+    <circle cx="90.0" cy="30.0" r="17"/>
+    <circle cx="145.0" cy="30.0" r="17"/>
+    <circle cx="205.0" cy="30.0" r="17"/>
+    <circle cx="205.0" cy="420.0" r="17"/>
+    <circle cx="208.4" cy="437.2" r="17"/>
+    <circle cx="218.2" cy="451.8" r="17"/>
+    <circle cx="232.8" cy="461.6" r="17"/>
+    <circle cx="250.0" cy="465.0" r="17"/>
+    <circle cx="420.0" cy="465.0" r="17"/>
+    <circle cx="437.2" cy="461.6" r="17"/>
+    <circle cx="451.8" cy="451.8" r="17"/>
+    <circle cx="461.6" cy="437.2" r="17"/>
+    <circle cx="465.0" cy="420.0" r="17"/>
+    <circle cx="465.0" cy="255.0" r="17"/>
+    <circle cx="415.0" cy="290.0" r="17"/>
+    <circle cx="365.0" cy="255.0" r="17"/>
+    <circle cx="365.0" cy="465.0" r="17"/>
+    <circle cx="305.0" cy="465.0" r="17"/>
+    <circle cx="305.0" cy="75.0" r="17"/>
+    <circle cx="301.6" cy="57.8" r="17"/>
+    <circle cx="291.8" cy="43.2" r="17"/>
+    <circle cx="277.2" cy="33.4" r="17"/>
+    <circle cx="260.0" cy="30.0" r="17"/>
+  </g>
+</svg>
